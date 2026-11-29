@@ -1,1 +1,13 @@
-node_modules
+node_modules/
+.env
+.env.*
+!.env.example
+certs/
+*.crt
+*.pem
+*.key
+secrets/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3

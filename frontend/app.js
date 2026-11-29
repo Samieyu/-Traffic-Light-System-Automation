@@ -118,7 +118,7 @@ function go(view) {
 
   if (view === 'accounts')      loadPolice();
   if (view === 'intersections') loadIntersections();
-  if (view === 'config')        loadConfigOptions();
+  if (view === 'config')        { loadConfigOptions(); loadEsp32Settings(); }
   if (view === 'incidents')     loadIncidents();
   if (view === 'problems')      loadProblems();
   if (view === 'reports')       { loadSummary(); loadEmergencyLogs(); }
@@ -402,6 +402,94 @@ async function loadConfigOptions() {
   const data = await api('/api/intersections'); const sel = document.getElementById('cfgInter');
   sel.innerHTML = data.map(i => `<option value="${i.id}">${i.name}</option>`).join('');
   sel.onchange = () => loadCurrentConfig(+sel.value); loadCurrentConfig(+sel.value || 1);
+}
+
+function isValidIpv4Client(ip) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || '').trim());
+  if (!m) return false;
+  return m.slice(1).every(o => String(Number(o)) === o && Number(o) >= 0 && Number(o) <= 255);
+}
+
+function renderEsp32Status(data) {
+  const pill = document.getElementById('esp32ConnStatus');
+  const urlEl = document.getElementById('esp32CurrentUrl');
+  const srcEl = document.getElementById('esp32SourceBadge');
+  const lastEl = document.getElementById('esp32LastConnected');
+  const inputEl = document.getElementById('esp32IpInput');
+  const noteEl = document.getElementById('esp32NetworkNote');
+
+  if (urlEl) urlEl.textContent = data.configured && data.url ? data.url : 'Not configured';
+  if (srcEl) srcEl.textContent = data.source ? `(${data.source})` : '';
+  if (inputEl && data.ipAddress && !inputEl.matches(':focus')) inputEl.value = data.ipAddress;
+  if (lastEl) {
+    lastEl.textContent = data.lastConnectedAt ? new Date(data.lastConnectedAt).toLocaleString() : 'Never';
+  }
+  if (pill) {
+    pill.className = data.online ? 'pill online' : 'pill offline';
+    pill.textContent = data.online ? '● Online' : '● Offline';
+  }
+  if (noteEl) {
+    noteEl.textContent = data.networkNote || '';
+  }
+}
+
+async function loadEsp32Settings() {
+  const msgEl = document.getElementById('esp32Msg');
+  if (msgEl) msgEl.textContent = 'Loading ESP32 network settings...';
+  try {
+    const data = await api('/api/settings/esp32');
+    renderEsp32Status(data);
+    if (msgEl) msgEl.textContent = '';
+  } catch (e) {
+    if (msgEl) msgEl.textContent = '❌ ' + e.message;
+  }
+}
+
+async function saveEsp32Settings() {
+  const inputEl = document.getElementById('esp32IpInput');
+  const saveBtn = document.getElementById('esp32SaveBtn');
+  const msgEl = document.getElementById('esp32Msg');
+  const ipAddress = (inputEl?.value || '').trim();
+
+  if (!isValidIpv4Client(ipAddress)) {
+    if (msgEl) msgEl.textContent = '❌ Enter a valid IPv4 address (e.g. 192.168.1.100).';
+    return;
+  }
+
+  saveBtn.disabled = true;
+  if (msgEl) msgEl.textContent = 'Saving ESP32 IP address...';
+  try {
+    const data = await api('/api/settings/esp32', {
+      method: 'PUT',
+      body: JSON.stringify({ ipAddress })
+    });
+    renderEsp32Status({ ...data, online: false });
+    if (msgEl) msgEl.textContent = `✅ Saved ${data.url}. Click "Test Connection" to verify reachability.`;
+  } catch (e) {
+    if (msgEl) msgEl.textContent = '❌ ' + e.message;
+  } finally {
+    saveBtn.disabled = false;
+  }
+}
+
+async function testEsp32Connection() {
+  const testBtn = document.getElementById('esp32TestBtn');
+  const msgEl = document.getElementById('esp32Msg');
+  testBtn.disabled = true;
+  if (msgEl) msgEl.textContent = 'Testing ESP32 connection (/status)...';
+  try {
+    const data = await api('/api/settings/esp32/test', { method: 'POST' });
+    renderEsp32Status(data);
+    if (data.online) {
+      if (msgEl) msgEl.textContent = `✅ ESP32 Online (${data.url}${data.testedEndpoint}) — Mode: ${data.statusData?.mode || 'unknown'}`;
+    } else {
+      if (msgEl) msgEl.textContent = `⚠️ ${data.error || 'ESP32 Offline'} (${data.firmwareNote || ''})`;
+    }
+  } catch (e) {
+    if (msgEl) msgEl.textContent = '❌ ' + e.message;
+  } finally {
+    testBtn.disabled = false;
+  }
 }
 async function loadCurrentConfig(id) {
   const c = await api('/api/config/' + id);

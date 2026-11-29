@@ -261,6 +261,30 @@
 
     <!-- VIEW: CONFIG -->
     <section id="view-config" class="view hidden">
+      <div class="card" id="esp32SettingsCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+          <h3 style="margin-bottom:0;">ESP32 Network Settings</h3>
+          <span id="esp32ConnStatus" class="pill offline">● Offline</span>
+        </div>
+        <p class="hint" style="text-align:left;margin-top:0;margin-bottom:12px;">
+          Current address: <b id="esp32CurrentUrl">Not configured</b>
+          <span id="esp32SourceBadge" style="margin-left:8px;"></span>
+        </p>
+        <p class="hint" style="text-align:left;margin-top:0;margin-bottom:14px;">
+          Last successful connection: <b id="esp32LastConnected">Never</b>
+        </p>
+        <div class="form-grid">
+          <label for="esp32IpInput">ESP32 IPv4 Address</label>
+          <input id="esp32IpInput" type="text" placeholder="192.168.1.100" autocomplete="off" inputmode="decimal"/>
+        </div>
+        <div class="btn-row" style="margin-top:14px;">
+          <button id="esp32SaveBtn" class="btn-primary" style="width:auto;" onclick="saveEsp32Settings()">Save IP Address</button>
+          <button id="esp32TestBtn" class="btn-gray" onclick="testEsp32Connection()">Test Connection</button>
+        </div>
+        <p id="esp32Msg" class="hint" style="text-align:left;"></p>
+        <p id="esp32NetworkNote" class="hint" style="text-align:left;color:#f39c12;"></p>
+      </div>
+
       <div class="card">
         <h3>Configure Signal Operations</h3>
         <div class="form-grid">
