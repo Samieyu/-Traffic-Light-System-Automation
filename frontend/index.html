@@ -262,27 +262,36 @@
     <!-- VIEW: CONFIG -->
     <section id="view-config" class="view hidden">
       <div class="card" id="esp32SettingsCard">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
-          <h3 style="margin-bottom:0;">ESP32 Network Settings</h3>
-          <span id="esp32ConnStatus" class="pill offline">● Offline</span>
+        <div class="esp32-heading">
+          <h3>ESP32 Device Configuration</h3>
+          <span id="esp32ConnStatus" class="pill" role="status" aria-live="polite">Connection Status: Not Tested</span>
         </div>
-        <p class="hint" style="text-align:left;margin-top:0;margin-bottom:12px;">
-          Current address: <b id="esp32CurrentUrl">Not configured</b>
-          <span id="esp32SourceBadge" style="margin-left:8px;"></span>
+        <p class="hint esp32-description">
+          Configure and manage the IP address of your ESP32 traffic light controller.
         </p>
-        <p class="hint" style="text-align:left;margin-top:0;margin-bottom:14px;">
-          Last successful connection: <b id="esp32LastConnected">Never</b>
+        <p class="hint esp32-saved">
+          Saved IP Address: <b id="esp32CurrentUrl">Not configured</b>
+          <span id="esp32SourceBadge"></span>
         </p>
-        <div class="form-grid">
-          <label for="esp32IpInput">ESP32 IPv4 Address</label>
-          <input id="esp32IpInput" type="text" placeholder="192.168.1.100" autocomplete="off" inputmode="decimal"/>
+        <p class="hint esp32-last-test">
+          Last test result: <b id="esp32LastConnected">Not Tested</b>
+        </p>
+        <div class="esp32-field">
+          <label for="esp32IpInput">ESP32 IP Address</label>
+          <input id="esp32IpInput" type="text" placeholder="192.168.1.100" autocomplete="off" inputmode="decimal" aria-describedby="esp32InputHint"/>
+          <span id="esp32InputHint" class="hint">Test Connection checks the saved address, not an unsaved value in this field.</span>
         </div>
-        <div class="btn-row" style="margin-top:14px;">
-          <button id="esp32SaveBtn" class="btn-primary" style="width:auto;" onclick="saveEsp32Settings()">Save IP Address</button>
+        <div class="btn-row esp32-actions">
+          <button id="esp32SaveBtn" class="btn-primary" onclick="saveEsp32Settings()">Save IP Address</button>
           <button id="esp32TestBtn" class="btn-gray" onclick="testEsp32Connection()">Test Connection</button>
+          <button id="esp32ClearBtn" class="btn-gray" type="button" onclick="clearEsp32Input()">Clear IP Address</button>
         </div>
-        <p id="esp32Msg" class="hint" style="text-align:left;"></p>
-        <p id="esp32NetworkNote" class="hint" style="text-align:left;color:#f39c12;"></p>
+        <p id="esp32Msg" class="hint esp32-message" role="status" aria-live="polite"></p>
+        <p id="esp32NetworkNote" class="hint esp32-network-note">
+          Saving an address only stores the configuration; it does not confirm the physical device is reachable.
+          A private LAN address (such as 192.168.x.x) cannot normally be reached by Render directly. Remote access
+          may require a secure VPN/tunnel or an ESP32-initiated cloud connection.
+        </p>
       </div>
 
       <div class="card">

@@ -1,4 +1,4 @@
-const API = 'http://localhost:3000';
+const API = 'https://traffic-light-system-automation-1.onrender.com';
 let TOKEN = localStorage.getItem('token') || '';
 let ROLE  = localStorage.getItem('role')  || '';
 let NAME  = localStorage.getItem('name')  || '';
@@ -139,8 +139,18 @@ async function api(path, opts = {}) {
   opts.headers = { ...(opts.headers || {}), 'Authorization': 'Bearer ' + TOKEN };
   if (opts.body) opts.headers['Content-Type'] = 'application/json';
   const r = await fetch(API + path, opts);
-  if (!r.ok) { const t = await r.text(); throw new Error(t); }
-  return r.json();
+  const body = await r.text();
+  let data;
+  try {
+    data = body ? JSON.parse(body) : null;
+  } catch {
+    data = body;
+  }
+  if (!r.ok) {
+    const message = data && typeof data === 'object' ? data.error || data.message : data;
+    throw new Error(message || `Request failed (${r.status})`);
+  }
+  return data;
 }
 
 // ---------- DASHBOARD STATS & TABLES ----------
@@ -405,44 +415,84 @@ async function loadConfigOptions() {
 }
 
 function isValidIpv4Client(ip) {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || '').trim());
+  const address = String(ip || '').trim();
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
   if (!m) return false;
-  return m.slice(1).every(o => String(Number(o)) === o && Number(o) >= 0 && Number(o) <= 255);
+  const octets = m.slice(1).map(Number);
+  if (!m.slice(1).every((part, index) => String(octets[index]) === part && octets[index] >= 0 && octets[index] <= 255)) {
+    return false;
+  }
+  const [first, second] = octets;
+  return address !== '0.0.0.0' && address !== '255.255.255.255' &&
+    first !== 127 && !(first === 169 && second === 254) && first < 224;
 }
 
-function renderEsp32Status(data) {
+function setEsp32StatusPill(label, variant) {
   const pill = document.getElementById('esp32ConnStatus');
+  if (!pill) return;
+  pill.className = variant ? `pill ${variant}` : 'pill';
+  pill.textContent = `Connection Status: ${label}`;
+}
+
+function renderEsp32Status(data, isTestResult = false) {
   const urlEl = document.getElementById('esp32CurrentUrl');
   const srcEl = document.getElementById('esp32SourceBadge');
   const lastEl = document.getElementById('esp32LastConnected');
   const inputEl = document.getElementById('esp32IpInput');
-  const noteEl = document.getElementById('esp32NetworkNote');
 
-  if (urlEl) urlEl.textContent = data.configured && data.url ? data.url : 'Not configured';
-  if (srcEl) srcEl.textContent = data.source ? `(${data.source})` : '';
+  if (urlEl) urlEl.textContent = data.configured && data.ipAddress ? data.ipAddress : 'Not configured';
+  if (srcEl) srcEl.textContent = data.source ? `[${data.source}]` : '';
   if (inputEl && data.ipAddress && !inputEl.matches(':focus')) inputEl.value = data.ipAddress;
+
   if (lastEl) {
-    lastEl.textContent = data.lastConnectedAt ? new Date(data.lastConnectedAt).toLocaleString() : 'Never';
+    if (isTestResult && data.online === true) {
+      lastEl.textContent = `Connected at ${new Date(data.lastConnectedAt || data.lastCheckedAt).toLocaleString()}`;
+    } else if (data.lastCheckedAt && data.online === false) {
+      const lastError = data.lastError || data.error || 'Connection failed';
+      const errorCode = data.errorCode || lastError;
+      const result = /ECONNABORTED|ETIMEDOUT/.test(errorCode) ? 'Timeout' : 'Connection Failed';
+      lastEl.textContent = `${result}: ${lastError} at ${new Date(data.lastCheckedAt).toLocaleString()}`;
+    } else if (data.lastConnectedAt) {
+      lastEl.textContent = `Last connected at ${new Date(data.lastConnectedAt).toLocaleString()}`;
+    } else {
+      lastEl.textContent = 'Not Tested';
+    }
   }
-  if (pill) {
-    pill.className = data.online ? 'pill online' : 'pill offline';
-    pill.textContent = data.online ? '● Online' : '● Offline';
+
+  if (isTestResult && data.online === true) {
+    setEsp32StatusPill('Connected', 'online');
+  } else if (isTestResult && data.online === false) {
+    const isTimeout = data.errorCode === 'ECONNABORTED' || data.errorCode === 'ETIMEDOUT';
+    setEsp32StatusPill(isTimeout ? 'Timeout' : 'Connection Failed', 'offline');
+  } else {
+    setEsp32StatusPill('Not Tested', '');
   }
-  if (noteEl) {
-    noteEl.textContent = data.networkNote || '';
-  }
+
 }
 
-async function loadEsp32Settings() {
+async function loadEsp32Settings(silent = false) {
   const msgEl = document.getElementById('esp32Msg');
-  if (msgEl) msgEl.textContent = 'Loading ESP32 network settings...';
+  if (!silent && msgEl) msgEl.textContent = 'Loading saved ESP32 configuration...';
   try {
     const data = await api('/api/settings/esp32');
     renderEsp32Status(data);
-    if (msgEl) msgEl.textContent = '';
+    if (!silent && msgEl) msgEl.textContent = '';
+    return data;
   } catch (e) {
-    if (msgEl) msgEl.textContent = '❌ ' + e.message;
+    setEsp32StatusPill('Backend Error', 'offline');
+    if (msgEl) msgEl.textContent = '❌ Backend Error: ' + e.message;
+    return null;
   }
+}
+
+function clearEsp32Input() {
+  const inputEl = document.getElementById('esp32IpInput');
+  const msgEl = document.getElementById('esp32Msg');
+  if (inputEl) {
+    inputEl.value = '';
+    inputEl.focus();
+  }
+  if (msgEl) msgEl.textContent = 'Input cleared. This does not remove the saved address; enter a new IPv4 address and save to update it.';
 }
 
 async function saveEsp32Settings() {
@@ -451,24 +501,41 @@ async function saveEsp32Settings() {
   const msgEl = document.getElementById('esp32Msg');
   const ipAddress = (inputEl?.value || '').trim();
 
+  if (!ipAddress) {
+    setEsp32StatusPill('Invalid IP Address', 'offline');
+    if (msgEl) msgEl.textContent = '❌ ESP32 IP Address cannot be empty.';
+    return;
+  }
+
   if (!isValidIpv4Client(ipAddress)) {
-    if (msgEl) msgEl.textContent = '❌ Enter a valid IPv4 address (e.g. 192.168.1.100).';
+    setEsp32StatusPill('Invalid IP Address', 'offline');
+    if (msgEl) msgEl.textContent = '❌ Invalid IPv4 address. Enter a usable unicast IPv4 address with four octets between 0 and 255 (e.g. 192.168.1.100).';
     return;
   }
 
   saveBtn.disabled = true;
-  if (msgEl) msgEl.textContent = 'Saving ESP32 IP address...';
+  saveBtn.textContent = 'Saving...';
+  if (msgEl) msgEl.textContent = '⏳ Saving IP address to backend...';
   try {
-    const data = await api('/api/settings/esp32', {
+    const saved = await api('/api/settings/esp32', {
       method: 'PUT',
       body: JSON.stringify({ ipAddress })
     });
-    renderEsp32Status({ ...data, online: false });
-    if (msgEl) msgEl.textContent = `✅ Saved ${data.url}. Click "Test Connection" to verify reachability.`;
+    const confirmed = await loadEsp32Settings(true);
+    if (confirmed && confirmed.ipAddress === ipAddress && saved.ipAddress === ipAddress) {
+      setEsp32StatusPill('Not Tested', '');
+      if (msgEl) msgEl.textContent = `✅ Saved ${confirmed.ipAddress}. Click "Test Connection" to verify reachability.`;
+    } else {
+      setEsp32StatusPill('Backend Error', 'offline');
+      if (msgEl) msgEl.textContent = '⚠️ The backend accepted the save, but the saved address could not be confirmed. Reload the settings to verify.';
+    }
   } catch (e) {
+    const isValidation = /invalid/i.test(e.message);
+    setEsp32StatusPill(isValidation ? 'Invalid IP Address' : 'Backend Error', 'offline');
     if (msgEl) msgEl.textContent = '❌ ' + e.message;
   } finally {
     saveBtn.disabled = false;
+    saveBtn.textContent = 'Save IP Address';
   }
 }
 
@@ -476,19 +543,31 @@ async function testEsp32Connection() {
   const testBtn = document.getElementById('esp32TestBtn');
   const msgEl = document.getElementById('esp32Msg');
   testBtn.disabled = true;
-  if (msgEl) msgEl.textContent = 'Testing ESP32 connection (/status)...';
+  testBtn.textContent = 'Testing...';
+  if (msgEl) msgEl.textContent = '⏳ Testing connection to ESP32 (/status)...';
   try {
     const data = await api('/api/settings/esp32/test', { method: 'POST' });
-    renderEsp32Status(data);
-    if (data.online) {
-      if (msgEl) msgEl.textContent = `✅ ESP32 Online (${data.url}${data.testedEndpoint}) — Mode: ${data.statusData?.mode || 'unknown'}`;
+    renderEsp32Status({
+      ...data,
+      lastError: data.errorCode || data.error || null
+    }, true);
+    if (data.online === true) {
+      setEsp32StatusPill('Connected', 'online');
+      if (msgEl) msgEl.textContent = `✅ Connected to ${data.url}${data.testedEndpoint} (Mode: ${data.statusData?.mode || 'unknown'})`;
+    } else if (data.errorCode === 'ECONNABORTED' || data.errorCode === 'ETIMEDOUT') {
+      setEsp32StatusPill('Timeout', 'offline');
+      if (msgEl) msgEl.textContent = `⚠️ Timeout: ${data.error || 'ESP32 did not respond in time.'}`;
     } else {
-      if (msgEl) msgEl.textContent = `⚠️ ${data.error || 'ESP32 Offline'} (${data.firmwareNote || ''})`;
+      setEsp32StatusPill('Connection Failed', 'offline');
+      if (msgEl) msgEl.textContent = `⚠️ Connection Failed: ${data.error || 'ESP32 unreachable.'}`;
     }
   } catch (e) {
-    if (msgEl) msgEl.textContent = '❌ ' + e.message;
+    const isInvalid = /not configured|invalid/i.test(e.message);
+    setEsp32StatusPill(isInvalid ? 'Invalid IP Address' : 'Backend Error', 'offline');
+    if (msgEl) msgEl.textContent = `❌ ${isInvalid ? 'Invalid IP Address' : 'Backend Error'}: ${e.message}`;
   } finally {
     testBtn.disabled = false;
+    testBtn.textContent = 'Test Connection';
   }
 }
 async function loadCurrentConfig(id) {
