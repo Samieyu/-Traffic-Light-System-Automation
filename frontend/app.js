@@ -1,4 +1,4 @@
-const API = '';
+const API = 'http://localhost:3000';
 let TOKEN = localStorage.getItem('token') || '';
 let ROLE  = localStorage.getItem('role')  || '';
 let NAME  = localStorage.getItem('name')  || '';
@@ -87,7 +87,7 @@ function buildNav() {
     { key:'inbox',        label:'📥 Admin Inbox',       roles:['admin'] },
     { key:'incidents',    label:'📝 Incident Reports',  roles:['admin','police'] },
     { key:'problems',     label:'⚠️ Problem Reports',   roles:['admin','police'] },
-    { key:'emergency',    label:'🚨 Emergency Priority',roles:['police'] },
+    { key:'emergency',    label:'🚨 Emergency Priority',roles:['admin','police'] },
     { key:'reports',      label:'📑 Reports',           roles:['admin','police'] }
   ];
   const nav = document.getElementById('navMenu');
@@ -123,6 +123,7 @@ function go(view) {
   if (view === 'problems')      loadProblems();
   if (view === 'reports')       { loadSummary(); loadEmergencyLogs(); }
   if (view === 'inbox')         loadAdminInbox();
+  if (view === 'emergency')     loadEmergencyOptions();
 
   if (view === 'dashboard') {
     loadSummary(); 
@@ -229,7 +230,17 @@ async function pollMonitor() {
           document.getElementById('eYel').classList.add('active'); document.getElementById('wYel').classList.add('active');
         }
       } else if (d.mode === 'emergency') {
-        ['nRed','sRed','eRed','wRed'].forEach(id => document.getElementById(id).classList.add('active'));
+        const emergencyDirection = (d.dir || d.direction || '').toUpperCase();
+        const directionMap = { N: 'n', S: 's', E: 'e', W: 'w',
+          NORTH: 'n', SOUTH: 's', EAST: 'e', WEST: 'w' };
+        const activeDirection = directionMap[emergencyDirection];
+        ['n','s','e','w'].forEach(direction => {
+          document.getElementById(direction + 'Red').classList.add('active');
+        });
+        if (activeDirection) {
+          document.getElementById(activeDirection + 'Red').classList.remove('active');
+          document.getElementById(activeDirection + 'Grn').classList.add('active');
+        }
       }
       document.getElementById('mMode').textContent  = d.mode;
       document.getElementById('mCount').textContent = d.countdown;
@@ -347,8 +358,10 @@ async function setMode(mode) { try { await api('/api/mode', { method:'POST', bod
 async function startEmergency() {
   const direction = document.getElementById('emDirection').value;
   const movement  = document.getElementById('emMovement').value;
+  const intersection = document.getElementById('emIntersection');
+  const intersection_id = intersection ? +intersection.value : (INTER ? +INTER : null);
   try {
-    await api('/api/emergency/start', { method:'POST', body: JSON.stringify({ direction, movement }) });
+    await api('/api/emergency/start', { method:'POST', body: JSON.stringify({ direction, movement, intersection_id }) });
     document.getElementById('emMsg').textContent = '🚨 Emergency ACTIVE';
     loadSummary();
   } catch (e) { document.getElementById('emMsg').textContent = '❌ ' + e.message; }
@@ -411,6 +424,23 @@ async function loadEmergencyLogs() {
     tbody.innerHTML = rows.map(row => `<tr><td>${row.id}</td><td>${row.fullname || NAME}</td><td>${row.intersection_name || '-'}</td><td>${row.direction || '-'}</td><td>${row.movement || '-'}</td><td>${row.status}</td><td>${row.start_at || '-'}</td><td>${row.end_at || '—'}</td></tr>`).join('');
   } catch (e) { console.log('Could not load history', e); }
 }
+
+async function loadEmergencyOptions() {
+  try {
+    const intersections = await api('/api/intersections');
+    const selector = document.getElementById('emIntersection');
+    if (!selector) return;
+    const available = ROLE === 'police'
+      ? intersections.filter(intersection => !INTER || intersection.id === +INTER)
+      : intersections;
+    selector.innerHTML = available
+      .map(intersection => `<option value="${intersection.id}"${intersection.id === +INTER ? ' selected' : ''}>${intersection.name}</option>`)
+      .join('');
+  } catch (e) {
+    document.getElementById('emMsg').textContent = '❌ Could not load intersections';
+  }
+}
+
 async function generateReport(fmt) {
   const data = await api('/api/incidents'); const box = document.getElementById('reportArea');
   if (fmt === 'excel') {
