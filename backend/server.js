@@ -234,13 +234,33 @@ async function seedDefaultAccounts() {
 }
 
 // ---------- MIDDLEWARE ----------
-const corsOriginEnv = (process.env.CORS_ORIGIN || '').trim();
-const corsOptions = corsOriginEnv
-  ? {
-      origin: corsOriginEnv.split(',').map(o => o.trim()).filter(Boolean)
-    }
-  : {};
+const DEFAULT_ALLOWED_ORIGINS = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000'
+];
+const normalizeOrigin = (value) => String(value || '').trim().replace(/\/+$/, '');
+const envOrigins = (process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map(normalizeOrigin)
+  .filter(Boolean);
+const frontendUrl = normalizeOrigin(process.env.FRONTEND_URL || '');
+const allowedOrigins = new Set([
+  ...DEFAULT_ALLOWED_ORIGINS,
+  ...envOrigins,
+  ...(frontendUrl ? [frontendUrl] : [])
+]);
+
+const corsOptions = {
+  origin(origin, callback) {
+    if (!origin) return callback(null, false);
+    return callback(null, allowedOrigins.has(normalizeOrigin(origin)));
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Device-Key'],
+  optionsSuccessStatus: 204
+};
 app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '32kb' }));
 app.use(express.static(path.join(__dirname, '../frontend')));
 

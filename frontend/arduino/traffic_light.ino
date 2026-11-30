@@ -5,8 +5,8 @@
 #include <PCF8574.h>
 
 // ============ CONFIG ============
-const char* ssid     = "Rex";      // <--- CHANGE THIS
-const char* password = "87654327";  // <--- CHANGE THIS
+const char* ssid     = "YOUR_WIFI_SSID";      // <--- CHANGE THIS
+const char* password = "YOUR_WIFI_PASSWORD";  // <--- CHANGE THIS
 
 // I2C Relay Modules (First 8 relays at 0x20, Next 8 at 0x21)
 PCF8574 relay1(0x20); 

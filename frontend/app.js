@@ -1,4 +1,6 @@
-const API = 'https://traffic-light-system-automation-1.onrender.com';
+const PROD_API = (window.__APP_CONFIG__ && window.__APP_CONFIG__.API_URL) || 'https://traffic-light-system-automation-1.onrender.com';
+const IS_LOCAL_HOST = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+const API = IS_LOCAL_HOST ? window.location.origin : PROD_API;
 let TOKEN = localStorage.getItem('token') || '';
 let ROLE  = localStorage.getItem('role')  || '';
 let NAME  = localStorage.getItem('name')  || '';
