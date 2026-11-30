@@ -1,13 +1,13 @@
 // ============================================================
 // Traffic Light Management System — Backend (Supabase/PostgreSQL)
 // ============================================================
-const path = require('node:path');
+const crypto = require('node:crypto');
+const path   = require('node:path');
 require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
 
 const express = require('express');
 const bcrypt  = require('bcryptjs');
 const jwt     = require('jsonwebtoken');
-const axios   = require('axios');
 const cors    = require('cors');
 const db      = require('../src/db/pool');
 
@@ -21,10 +21,13 @@ if (!SECRET) {
   process.exit(1);
 }
 
+const ESP32_DEVICE_KEY = (process.env.ESP32_DEVICE_KEY || '').trim();
+const ESP32_DEFAULT_DEVICE_ID = (process.env.ESP32_DEVICE_ID || 'traffic-esp32-001').trim();
+const ESP32_HEARTBEAT_TIMEOUT_MS = Number(process.env.ESP32_HEARTBEAT_TIMEOUT_MS) || 30000;
+
 const ESP32_SETTING_KEY = 'esp32_ip_address';
 const ESP32_CACHE_TTL_MS = 5000;
 let esp32Cache = { value: null, expiresAt: 0 };
-let esp32ConnectionMeta = { online: false, lastConnectedAt: null, lastCheckedAt: null, lastError: null };
 
 // ---------- HELPERS ----------
 function safeDbError(res, err, fallbackMessage = 'Database operation failed') {
@@ -46,7 +49,6 @@ function validateIpv4(raw) {
   if (octets.some(n => n < 0)) return null;
 
   const [a, b] = octets;
-  // Block unspecified, broadcast, loopback, link-local/cloud metadata, and multicast/reserved ranges
   if (trimmed === '0.0.0.0' || trimmed === '255.255.255.255') return null;
   if (a === 127) return null;
   if (a === 169 && b === 254) return null;
@@ -140,6 +142,70 @@ function invalidateEsp32Cache(nextConfig = null) {
   }
 }
 
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function deviceAuth(req, res, next) {
+  if (!ESP32_DEVICE_KEY) {
+    return res.status(503).json({ error: 'Device authentication not configured' });
+  }
+  const provided = req.get('X-Device-Key') || '';
+  if (!timingSafeEqualStr(provided, ESP32_DEVICE_KEY)) {
+    return res.status(401).json({ error: 'Unauthorized device' });
+  }
+  next();
+}
+
+async function getCloudDeviceSnapshot(deviceId = ESP32_DEFAULT_DEVICE_ID) {
+  const [statusRes, pendingRes, lastCmdRes] = await Promise.all([
+    db.query(
+      'SELECT device_id, local_ip, wifi_connected, mode, phase, countdown, last_seen_at, updated_at FROM device_status WHERE device_id = $1 LIMIT 1',
+      [deviceId]
+    ),
+    db.query(
+      "SELECT COUNT(*)::int AS c FROM esp32_commands WHERE device_id = $1 AND status = 'pending'",
+      [deviceId]
+    ),
+    db.query(
+      'SELECT id, command_type, payload, status, created_at, acked_at, error_message FROM esp32_commands WHERE device_id = $1 ORDER BY id DESC LIMIT 1',
+      [deviceId]
+    )
+  ]);
+
+  const row = statusRes.rows[0] || null;
+  const lastSeenMs = row?.last_seen_at ? new Date(row.last_seen_at).getTime() : 0;
+  const online = Boolean(row && (Date.now() - lastSeenMs) <= ESP32_HEARTBEAT_TIMEOUT_MS);
+
+  return {
+    deviceId,
+    online,
+    localIp: row?.local_ip || null,
+    wifiConnected: row ? Boolean(row.wifi_connected) : false,
+    mode: row?.mode || null,
+    phase: row?.phase ?? null,
+    countdown: row?.countdown ?? null,
+    lastSeenAt: row?.last_seen_at || null,
+    heartbeatTimeoutMs: ESP32_HEARTBEAT_TIMEOUT_MS,
+    pendingCommands: pendingRes.rows[0]?.c || 0,
+    lastCommand: lastCmdRes.rows[0] || null
+  };
+}
+
+async function queueEsp32Command(commandType, payload, deviceId = ESP32_DEFAULT_DEVICE_ID) {
+  const res = await db.query(
+    `INSERT INTO esp32_commands (device_id, command_type, payload, status)
+     VALUES ($1, $2, $3::jsonb, 'pending')
+     RETURNING id, device_id, command_type, payload, status, created_at`,
+    [deviceId, commandType, JSON.stringify(payload)]
+  );
+  return res.rows[0];
+}
+
 // ---------- DATABASE SEEDING ----------
 async function seedDefaultAccounts() {
   const results = await db.query("SELECT 1 FROM users WHERE role='admin' LIMIT 1");
@@ -175,7 +241,7 @@ const corsOptions = corsOriginEnv
     }
   : {};
 app.use(cors(corsOptions));
-app.use(express.json());
+app.use(express.json({ limit: '32kb' }));
 app.use(express.static(path.join(__dirname, '../frontend')));
 
 function auth(roles = []) {
@@ -214,10 +280,137 @@ app.get('/health', async (req, res) => {
   }
 });
 
+// ---------- ESP32 DEVICE CLOUD ROUTES ----------
+app.post('/api/device/heartbeat', deviceAuth, async (req, res) => {
+  const body = req.body || {};
+  const deviceId = typeof body.device_id === 'string' ? body.device_id.trim() : '';
+  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(deviceId)) {
+    return res.status(400).json({ error: 'Invalid device_id' });
+  }
+
+  let localIp = null;
+  if (body.local_ip !== undefined && body.local_ip !== null && body.local_ip !== '') {
+    localIp = validateIpv4(String(body.local_ip));
+    if (!localIp) return res.status(400).json({ error: 'Invalid local_ip' });
+  }
+
+  const wifiConnected = Boolean(body.wifi_connected);
+  const mode = typeof body.mode === 'string' && ['fixed', 'emergency', 'manual'].includes(body.mode)
+    ? body.mode
+    : null;
+  const phase = Number.isInteger(body.phase) && body.phase >= 0 && body.phase <= 3 ? body.phase : null;
+  const countdown = Number.isInteger(body.countdown) && body.countdown >= 0 && body.countdown <= 3600
+    ? body.countdown
+    : null;
+
+  try {
+    await db.query(
+      `INSERT INTO device_status (device_id, local_ip, wifi_connected, mode, phase, countdown, last_seen_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+       ON CONFLICT (device_id)
+       DO UPDATE SET local_ip = COALESCE(EXCLUDED.local_ip, device_status.local_ip),
+                     wifi_connected = EXCLUDED.wifi_connected,
+                     mode = COALESCE(EXCLUDED.mode, device_status.mode),
+                     phase = COALESCE(EXCLUDED.phase, device_status.phase),
+                     countdown = COALESCE(EXCLUDED.countdown, device_status.countdown),
+                     last_seen_at = NOW(),
+                     updated_at = NOW()`,
+      [deviceId, localIp, wifiConnected, mode, phase, countdown]
+    );
+
+    const pending = await db.query(
+      `SELECT id, command_type, payload, created_at
+       FROM esp32_commands
+       WHERE device_id = $1 AND status = 'pending'
+       ORDER BY id ASC
+       LIMIT 10`,
+      [deviceId]
+    );
+
+    res.json({
+      ok: true,
+      serverTime: new Date().toISOString(),
+      commands: pending.rows
+    });
+  } catch (err) {
+    return safeDbError(res, err, 'Failed to process device heartbeat');
+  }
+});
+
+app.post('/api/device/commands/:id/ack', deviceAuth, async (req, res) => {
+  const commandId = Number(req.params.id);
+  if (!Number.isInteger(commandId) || commandId <= 0) {
+    return res.status(400).json({ error: 'Invalid command id' });
+  }
+
+  const body = req.body || {};
+  const deviceId = typeof body.device_id === 'string' ? body.device_id.trim() : '';
+  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(deviceId)) {
+    return res.status(400).json({ error: 'Invalid device_id' });
+  }
+
+  const status = body.status;
+  if (!['acked', 'failed'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid ack status (expected acked or failed)' });
+  }
+
+  const errorMessage = status === 'failed' && typeof body.error === 'string'
+    ? body.error.trim().slice(0, 300)
+    : null;
+
+  try {
+    const updated = await db.query(
+      `UPDATE esp32_commands
+       SET status = $1,
+           acked_at = NOW(),
+           error_message = $2
+       WHERE id = $3 AND device_id = $4 AND status = 'pending'
+       RETURNING id, device_id, command_type, status, acked_at, error_message`,
+      [status, errorMessage, commandId, deviceId]
+    );
+
+    if (updated.rowCount === 0) {
+      const existing = await db.query('SELECT id, device_id, status FROM esp32_commands WHERE id = $1 LIMIT 1', [commandId]);
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: 'Command not found' });
+      }
+      if (existing.rows[0].device_id !== deviceId) {
+        return res.status(403).json({ error: 'Command does not belong to this device' });
+      }
+      return res.status(409).json({ error: `Command already ${existing.rows[0].status}` });
+    }
+
+    res.json({ ok: true, command: updated.rows[0] });
+  } catch (err) {
+    return safeDbError(res, err, 'Failed to acknowledge command');
+  }
+});
+
+app.get('/api/device/commands/:id', auth(['admin', 'police']), async (req, res) => {
+  const commandId = Number(req.params.id);
+  if (!Number.isInteger(commandId) || commandId <= 0) {
+    return res.status(400).json({ error: 'Invalid command id' });
+  }
+  try {
+    const r = await db.query(
+      'SELECT id, device_id, command_type, payload, status, created_at, acked_at, error_message FROM esp32_commands WHERE id = $1 LIMIT 1',
+      [commandId]
+    );
+    if (r.rows.length === 0) return res.status(404).json({ error: 'Command not found' });
+    res.json(r.rows[0]);
+  } catch (err) {
+    return safeDbError(res, err, 'Failed to fetch command status');
+  }
+});
+
 // ---------- ESP32 SETTINGS ----------
 app.get('/api/settings/esp32', auth(['admin', 'police']), async (req, res) => {
   try {
-    const cfg = await getEsp32Config();
+    const [cfg, cloud] = await Promise.all([
+      getEsp32Config(),
+      getCloudDeviceSnapshot()
+    ]);
+
     res.json({
       configured: cfg.configured,
       ipAddress: cfg.ipAddress,
@@ -225,12 +418,20 @@ app.get('/api/settings/esp32', auth(['admin', 'police']), async (req, res) => {
       source: cfg.source,
       updatedAt: cfg.updatedAt,
       isPrivateLan: cfg.isPrivateLan,
-      online: esp32ConnectionMeta.online,
-      lastConnectedAt: esp32ConnectionMeta.lastConnectedAt,
-      lastCheckedAt: esp32ConnectionMeta.lastCheckedAt,
-      lastError: esp32ConnectionMeta.lastError,
+      deviceId: cloud.deviceId,
+      online: cloud.online,
+      localIp: cloud.localIp,
+      wifiConnected: cloud.wifiConnected,
+      mode: cloud.mode,
+      phase: cloud.phase,
+      countdown: cloud.countdown,
+      lastSeenAt: cloud.lastSeenAt,
+      lastConnectedAt: cloud.lastSeenAt,
+      heartbeatTimeoutMs: cloud.heartbeatTimeoutMs,
+      pendingCommands: cloud.pendingCommands,
+      lastCommand: cloud.lastCommand,
       networkNote: cfg.isPrivateLan
-        ? 'Private LAN IPv4 addresses are reachable only when the backend and ESP32 share the same network or private tunnel/VPN.'
+        ? 'Private LAN IPv4 saved for local reference. Cloud control uses ESP32-initiated HTTPS heartbeats and command polling.'
         : null
     });
   } catch (err) {
@@ -272,7 +473,7 @@ app.put('/api/settings/esp32', auth(['admin']), async (req, res) => {
       success: true,
       ...nextConfig,
       networkNote: nextConfig.isPrivateLan
-        ? 'Private LAN IPv4 saved. Ensure the backend runs on the same LAN or via a secure tunnel/VPN.'
+        ? 'Private LAN IPv4 saved. Cloud status still requires an active ESP32 HTTPS heartbeat.'
         : null
     });
   } catch (err) {
@@ -281,81 +482,48 @@ app.put('/api/settings/esp32', auth(['admin']), async (req, res) => {
 });
 
 app.post('/api/settings/esp32/test', auth(['admin']), async (req, res) => {
-  const cfg = await getEsp32Config(true);
-  const checkedAt = new Date().toISOString();
-
-  if (!cfg.configured || !cfg.url) {
-    esp32ConnectionMeta = {
-      online: false,
-      lastConnectedAt: esp32ConnectionMeta.lastConnectedAt,
-      lastCheckedAt: checkedAt,
-      lastError: 'ESP32 IP address is not configured'
-    };
-    return res.status(400).json({
-      online: false,
-      configured: false,
-      error: 'ESP32 IP address is not configured',
-      testedEndpoint: '/status',
-      firmwareNote: 'ESP32 firmware exposes /status (no /health route).',
-      lastCheckedAt: checkedAt
-    });
-  }
-
   try {
-    const { data } = await axios.get(`${cfg.url}/status`, { timeout: 2500 });
-    esp32ConnectionMeta = {
-      online: true,
-      lastConnectedAt: checkedAt,
-      lastCheckedAt: checkedAt,
-      lastError: null
-    };
+    const [cfg, cloud] = await Promise.all([
+      getEsp32Config(true),
+      getCloudDeviceSnapshot()
+    ]);
+
     return res.json({
-      online: true,
-      configured: true,
+      online: cloud.online,
+      configured: cfg.configured,
       ipAddress: cfg.ipAddress,
       url: cfg.url,
       isPrivateLan: cfg.isPrivateLan,
-      testedEndpoint: '/status',
-      firmwareNote: 'ESP32 firmware exposes /status (no /health route).',
-      statusData: data,
-      lastConnectedAt: checkedAt,
-      lastCheckedAt: checkedAt
+      deviceId: cloud.deviceId,
+      localIp: cloud.localIp,
+      wifiConnected: cloud.wifiConnected,
+      mode: cloud.mode,
+      phase: cloud.phase,
+      countdown: cloud.countdown,
+      lastSeenAt: cloud.lastSeenAt,
+      lastConnectedAt: cloud.lastSeenAt,
+      lastCheckedAt: new Date().toISOString(),
+      pendingCommands: cloud.pendingCommands,
+      lastCommand: cloud.lastCommand,
+      testedEndpoint: '/api/device/heartbeat (cloud status)',
+      error: cloud.online
+        ? null
+        : `No authenticated ESP32 heartbeat received within the last ${Math.round(cloud.heartbeatTimeoutMs / 1000)}s.`
     });
   } catch (err) {
-    const reason = cfg.isPrivateLan
-      ? 'ESP32 unreachable (private LAN IPs cannot be reached from cloud hosts like Render without a VPN/tunnel)'
-      : 'ESP32 unreachable';
-    esp32ConnectionMeta = {
-      online: false,
-      lastConnectedAt: esp32ConnectionMeta.lastConnectedAt,
-      lastCheckedAt: checkedAt,
-      lastError: err.code || reason
-    };
-    return res.json({
-      online: false,
-      configured: true,
-      ipAddress: cfg.ipAddress,
-      url: cfg.url,
-      isPrivateLan: cfg.isPrivateLan,
-      testedEndpoint: '/status',
-      firmwareNote: 'ESP32 firmware exposes /status (no /health route).',
-      error: reason,
-      errorCode: err.code || 'UNREACHABLE',
-      lastConnectedAt: esp32ConnectionMeta.lastConnectedAt,
-      lastCheckedAt: checkedAt
-    });
+    return safeDbError(res, err, 'Failed to check ESP32 cloud status');
   }
 });
 
 // ---------- AUTH ----------
 app.post('/api/login', (req, res) => {
-  const { username, password } = req.body;
+  const { username, password } = req.body || {};
   db.query('SELECT * FROM users WHERE username=$1', [username], (err, results) => {
     if (err) return safeDbError(res, err, 'Login failed');
     const u = results.rows[0];
     if (!u) return res.status(401).json({ error: 'invalid credentials' });
     if (!u.active) return res.status(403).json({ error: 'account deactivated' });
-    if (!bcrypt.compareSync(password, u.password))
+    if (!password || !bcrypt.compareSync(password, u.password))
       return res.status(401).json({ error: 'invalid credentials' });
 
     const token = jwt.sign(
@@ -461,127 +629,134 @@ app.get('/api/config/:id', auth(['admin', 'police']), (req, res) => {
 });
 
 app.post('/api/config/:id', auth(['admin']), async (req, res) => {
-  const { red, yellow, green, maxEmergency } = req.body;
-  if (red < 5 || yellow < 2 || green < 5) return res.status(400).json({ error: 'unsafe durations' });
+  const red = Number(req.body?.red);
+  const yellow = Number(req.body?.yellow);
+  const green = Number(req.body?.green);
+  const maxEmergency = Number(req.body?.maxEmergency);
+
+  if (
+    !Number.isInteger(red) || !Number.isInteger(yellow) ||
+    !Number.isInteger(green) || !Number.isInteger(maxEmergency) ||
+    red < 5 || yellow < 2 || green < 5 || maxEmergency < 5
+  ) {
+    return res.status(400).json({ error: 'unsafe durations' });
+  }
 
   try {
     await db.query(
       'UPDATE config SET red=$1,yellow=$2,green=$3,maxEmergency=$4 WHERE intersection_id=$5',
       [red, yellow, green, maxEmergency, req.params.id]
     );
+    const cmd = await queueEsp32Command('config', { red, yellow, green, maxEmergency });
+    res.json({
+      success: true,
+      queued: true,
+      applied: false,
+      status: cmd.status,
+      commandId: cmd.id
+    });
   } catch (err) {
     return safeDbError(res, err, 'Failed to save configuration');
-  }
-
-  const esp32 = await getEsp32Config();
-  if (!esp32.configured || !esp32.url) {
-    return res.json({ success: true, applied: false, warning: 'ESP32 IP not configured' });
-  }
-
-  try {
-    await axios.get(`${esp32.url}/config?red=${red}&yellow=${yellow}&green=${green}&maxEmergency=${maxEmergency}`, { timeout: 2500 });
-    res.json({ success: true, applied: true });
-  } catch {
-    res.json({ success: true, applied: false, warning: 'ESP32 unreachable' });
   }
 });
 
 // ---------- MONITOR & CONTROL ----------
 app.get('/api/monitor/:id', auth(['admin', 'police']), async (req, res) => {
-  const esp32 = await getEsp32Config();
-  if (!esp32.configured || !esp32.url) {
-    return res.json({ online: false, configured: false, ts: Date.now() });
-  }
   try {
-    const { data } = await axios.get(`${esp32.url}/status`, { timeout: 1500 });
-    esp32ConnectionMeta = {
-      online: true,
-      lastConnectedAt: new Date().toISOString(),
-      lastCheckedAt: new Date().toISOString(),
-      lastError: null
-    };
-    res.json({ ...data, online: true, ts: Date.now() });
-  } catch {
-    res.json({ online: false, ts: Date.now() });
+    const cloud = await getCloudDeviceSnapshot();
+    res.json({
+      online: cloud.online,
+      deviceId: cloud.deviceId,
+      localIp: cloud.localIp,
+      wifiConnected: cloud.wifiConnected,
+      mode: cloud.mode || '–',
+      phase: cloud.phase ?? 0,
+      countdown: cloud.countdown ?? '–',
+      lastSeenAt: cloud.lastSeenAt,
+      pendingCommands: cloud.pendingCommands,
+      lastCommand: cloud.lastCommand,
+      ts: cloud.lastSeenAt ? new Date(cloud.lastSeenAt).getTime() : Date.now()
+    });
+  } catch (err) {
+    return safeDbError(res, err, 'Failed to load monitor status');
   }
 });
 
 app.post('/api/control', auth(['admin']), async (req, res) => {
-  const esp32 = await getEsp32Config();
-  if (!esp32.configured || !esp32.url) {
-    return res.status(503).json({ error: 'ESP32 IP not configured' });
+  const color = typeof req.body?.color === 'string' ? req.body.color.trim().toLowerCase() : '';
+  const dir = typeof req.body?.dir === 'string' ? req.body.dir.trim().toUpperCase() : null;
+
+  if (!['red', 'yellow', 'green'].includes(color)) {
+    return res.status(400).json({ error: 'Invalid color (expected red, yellow, or green)' });
   }
+  if (dir !== null && !['N', 'S', 'E', 'W'].includes(dir)) {
+    return res.status(400).json({ error: 'Invalid direction (expected N, S, E, or W)' });
+  }
+  if (!dir && color === 'green') {
+    return res.status(400).json({ error: 'Direction (N, S, E, W) is required when setting green' });
+  }
+
   try {
-    const color = encodeURIComponent(req.body.color || '');
-    const dir = req.body.dir ? `&dir=${encodeURIComponent(req.body.dir)}` : '';
-    await axios.get(`${esp32.url}/control?color=${color}${dir}`, { timeout: 2500 });
-    res.json({ success: true });
-  } catch {
-    res.status(500).json({ error: 'ESP32 unreachable' });
+    const payload = dir ? { dir, color } : { color };
+    const cmd = await queueEsp32Command('control', payload);
+    res.json({ success: true, queued: true, status: cmd.status, commandId: cmd.id });
+  } catch (err) {
+    return safeDbError(res, err, 'Failed to queue control command');
   }
 });
 
 app.post('/api/mode', auth(['admin', 'police']), async (req, res) => {
-  const esp32 = await getEsp32Config();
-  if (!esp32.configured || !esp32.url) {
-    return res.status(503).json({ error: 'ESP32 IP not configured' });
+  const mode = typeof req.body?.mode === 'string' ? req.body.mode.trim().toLowerCase() : '';
+  const dir = typeof req.body?.dir === 'string' ? req.body.dir.trim().toUpperCase() : null;
+
+  if (!['fixed', 'emergency', 'manual'].includes(mode)) {
+    return res.status(400).json({ error: 'Invalid mode (expected fixed, emergency, or manual)' });
   }
+  if (dir !== null && !['N', 'S', 'E', 'W'].includes(dir)) {
+    return res.status(400).json({ error: 'Invalid direction (expected N, S, E, or W)' });
+  }
+
   try {
-    await axios.get(`${esp32.url}/mode?mode=${encodeURIComponent(req.body.mode || '')}`, { timeout: 2500 });
-    res.json({ success: true });
-  } catch {
-    res.status(500).json({ error: 'ESP32 unreachable' });
+    const payload = dir ? { mode, dir } : { mode };
+    const cmd = await queueEsp32Command('mode', payload);
+    res.json({ success: true, queued: true, status: cmd.status, commandId: cmd.id });
+  } catch (err) {
+    return safeDbError(res, err, 'Failed to queue mode command');
   }
 });
 
 // ---------- EMERGENCY ----------
 app.post('/api/emergency/start', auth(['police']), async (req, res) => {
-  const { direction, movement } = req.body;
-  const intersectionId = req.body.intersection_id ?? req.user.intersection_id;
-  const dirCode = direction === 'South' ? 'S' : direction === 'East' ? 'E' : direction === 'West' ? 'W' : 'N';
-
-  const esp32 = await getEsp32Config();
-  if (!esp32.configured || !esp32.url) {
-    return res.status(503).json({ error: 'ESP32 IP not configured' });
+  const { direction, movement } = req.body || {};
+  const intersectionId = req.body?.intersection_id ?? req.user.intersection_id;
+  const dirMap = { North: 'N', South: 'S', East: 'E', West: 'W', N: 'N', S: 'S', E: 'E', W: 'W' };
+  const dirCode = dirMap[direction];
+  if (!dirCode) {
+    return res.status(400).json({ error: 'Invalid emergency direction' });
   }
 
   try {
-    await axios.get(`${esp32.url}/mode?mode=emergency&dir=${dirCode}`, { timeout: 2500 });
-  } catch {
-    return res.status(500).json({ error: 'ESP32 unreachable' });
-  }
-
-  try {
+    const cmd = await queueEsp32Command('mode', { mode: 'emergency', dir: dirCode });
     await db.query(
       'INSERT INTO emergency_log (user_id,intersection_id,direction,movement,start_at) VALUES ($1,$2,$3,$4,NOW())',
       [req.user.id, intersectionId, direction, movement]
     );
-    res.json({ success: true });
+    res.json({ success: true, queued: true, status: cmd.status, commandId: cmd.id });
   } catch (err) {
-    return safeDbError(res, err, 'Failed to record emergency start');
+    return safeDbError(res, err, 'Failed to start emergency priority');
   }
 });
 
 app.post('/api/emergency/end', auth(['police']), async (req, res) => {
-  const esp32 = await getEsp32Config();
-  if (!esp32.configured || !esp32.url) {
-    return res.status(503).json({ error: 'ESP32 IP not configured' });
-  }
-
   try {
-    await axios.get(`${esp32.url}/mode?mode=fixed`, { timeout: 2500 });
-  } catch {
-    return res.status(500).json({ error: 'ESP32 unreachable' });
-  }
-
-  try {
+    const cmd = await queueEsp32Command('mode', { mode: 'fixed' });
     await db.query(
       'UPDATE emergency_log SET end_at=NOW() WHERE id=(SELECT MAX(id) FROM emergency_log WHERE user_id=$1)',
       [req.user.id]
     );
-    res.json({ success: true });
+    res.json({ success: true, queued: true, status: cmd.status, commandId: cmd.id });
   } catch (err) {
-    return safeDbError(res, err, 'Failed to record emergency end');
+    return safeDbError(res, err, 'Failed to end emergency priority');
   }
 });
 
@@ -719,10 +894,9 @@ async function startServer() {
     await db.query('SELECT 1');
     console.log('Connected to Supabase PostgreSQL');
     await seedDefaultAccounts();
-    const esp32 = await getEsp32Config();
     app.listen(PORT, () => {
       console.log(`✅ Backend running on http://localhost:${PORT}`);
-      console.log(`📡 ESP32 target: ${esp32.configured ? esp32.url : '(not configured)'}`);
+      console.log(`📡 Cloud device polling enabled for deviceId: ${ESP32_DEFAULT_DEVICE_ID}`);
     });
   } catch (err) {
     console.error('Database startup check failed:', {

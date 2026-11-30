@@ -73,6 +73,7 @@ body { background: #0f1115; color: #e6e9ef; min-height: 100vh; }
 .btn-green  { background: #2ecc71; }
 .btn-gray   { background: #555f72; }
 .btn-row button:hover { filter: brightness(1.15); }
+.btn-row button:disabled { cursor: wait; opacity: .7; filter: none; }
 
 /* ---- TABLES ---- */
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -88,6 +89,53 @@ td button { padding: 6px 10px; font-size: 12px; border: none; border-radius: 6px
 .form-grid label { font-size: 13px; color: #8b93a7; }
 .form-grid button { grid-column: 1 / -1; width: auto; padding: 10px 20px; }
 textarea { grid-column: 1 / -1; }
+
+/* ---- ESP32 DEVICE SETTINGS ---- */
+.esp32-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.esp32-heading h3 { margin-bottom: 0; }
+.esp32-description,
+.esp32-saved,
+.esp32-last-test,
+.esp32-message,
+.esp32-network-note { text-align: left; }
+.esp32-description { margin: 0 0 14px; }
+.esp32-saved { margin: 0 0 6px; }
+.esp32-saved b, .esp32-last-test b { color: #e6e9ef; overflow-wrap: anywhere; }
+.esp32-saved span { margin-left: 8px; }
+.esp32-last-test { margin: 0 0 14px; }
+.esp32-field { display: grid; gap: 7px; max-width: 520px; }
+.esp32-field label { font-size: 13px; color: #c5ccdb; }
+.esp32-field input {
+  width: 100%;
+  padding: 11px 12px;
+  background: #0f1115;
+  border: 1px solid #3a465c;
+  border-radius: 8px;
+  color: #e6e9ef;
+  font-size: 15px;
+}
+.esp32-field input:focus { outline: 2px solid rgba(47, 128, 237, .45); border-color: #2f80ed; }
+.esp32-field .hint { margin: 0; text-align: left; }
+.esp32-actions { margin-top: 14px; }
+.esp32-actions .btn-primary { width: auto; }
+.esp32-message { margin-top: 14px; }
+.esp32-message:empty { display: none; }
+.esp32-network-note {
+  margin: 14px 0 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(243, 156, 18, .28);
+  border-radius: 8px;
+  background: rgba(243, 156, 18, .07);
+  color: #f0bf68;
+  line-height: 1.55;
+}
 
 /* ================= LANDING PAGE ================= */
 :root {
@@ -465,6 +513,10 @@ body {
   .content { padding: 16px; }
   .sidebar { width: 190px; padding: 14px; }
   table { min-width: 720px; }
+}
+@media (max-width: 480px) {
+  .esp32-heading { align-items: flex-start; }
+  .esp32-actions button { flex: 1 1 100%; }
 }
 
 body[data-role="police"] .admin-status-heading,

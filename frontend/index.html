@@ -264,17 +264,34 @@
       <div class="card" id="esp32SettingsCard">
         <div class="esp32-heading">
           <h3>ESP32 Device Configuration</h3>
-          <span id="esp32ConnStatus" class="pill" role="status" aria-live="polite">Connection Status: Not Tested</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <span id="esp32LocalStatus" class="pill" role="status" aria-live="polite">Local Wi-Fi: Not tested</span>
+            <span id="esp32ConnStatus" class="pill offline" role="status" aria-live="polite">Cloud: Not configured</span>
+          </div>
         </div>
         <p class="hint esp32-description">
           Configure and manage the IP address of your ESP32 traffic light controller.
+        </p>
+        <p class="hint esp32-saved">
+          Device ID: <b id="esp32DeviceId">traffic-esp32-001</b> ·
+          Wi-Fi: <b id="esp32WifiStatus">Unknown</b> ·
+          Local IP: <b id="esp32LocalIp">–</b>
+        </p>
+        <p class="hint esp32-saved">
+          Mode: <b id="esp32CloudMode">–</b> ·
+          Phase: <b id="esp32CloudPhase">–</b> ·
+          Countdown: <b id="esp32CloudCountdown">–</b>
+        </p>
+        <p class="hint esp32-saved">
+          Pending commands: <b id="esp32PendingCmds">0</b> ·
+          Last command: <b id="esp32LastCmd">None</b>
         </p>
         <p class="hint esp32-saved">
           Saved IP Address: <b id="esp32CurrentUrl">Not configured</b>
           <span id="esp32SourceBadge"></span>
         </p>
         <p class="hint esp32-last-test">
-          Last test result: <b id="esp32LastConnected">Not Tested</b>
+          Last seen: <b id="esp32LastConnected">Never</b>
         </p>
         <div class="esp32-field">
           <label for="esp32IpInput">ESP32 IP Address</label>
@@ -283,9 +300,11 @@
         </div>
         <div class="btn-row esp32-actions">
           <button id="esp32SaveBtn" class="btn-primary" onclick="saveEsp32Settings()">Save IP Address</button>
-          <button id="esp32TestBtn" class="btn-gray" onclick="testEsp32Connection()">Test Connection</button>
+          <button id="esp32TestLocalBtn" class="btn-gray" type="button" onclick="testLocalEsp32Connection()">Test Local Wi-Fi IP</button>
+          <button id="esp32TestBtn" class="btn-gray" type="button" onclick="testEsp32Connection()">Test Cloud Heartbeat</button>
           <button id="esp32ClearBtn" class="btn-gray" type="button" onclick="clearEsp32Input()">Clear IP Address</button>
         </div>
+        <p id="esp32LocalMsg" class="hint esp32-message" role="status" aria-live="polite"></p>
         <p id="esp32Msg" class="hint esp32-message" role="status" aria-live="polite"></p>
         <p id="esp32NetworkNote" class="hint esp32-network-note">
           Saving an address only stores the configuration; it does not confirm the physical device is reachable.

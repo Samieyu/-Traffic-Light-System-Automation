@@ -431,7 +431,14 @@ function setEsp32StatusPill(label, variant) {
   const pill = document.getElementById('esp32ConnStatus');
   if (!pill) return;
   pill.className = variant ? `pill ${variant}` : 'pill';
-  pill.textContent = `Connection Status: ${label}`;
+  pill.textContent = `Cloud: ${label}`;
+}
+
+function setEsp32LocalPill(label, variant) {
+  const pill = document.getElementById('esp32LocalStatus');
+  if (!pill) return;
+  pill.className = variant ? `pill ${variant}` : 'pill';
+  pill.textContent = `Local Wi-Fi: ${label}`;
 }
 
 function renderEsp32Status(data, isTestResult = false) {
@@ -439,35 +446,49 @@ function renderEsp32Status(data, isTestResult = false) {
   const srcEl = document.getElementById('esp32SourceBadge');
   const lastEl = document.getElementById('esp32LastConnected');
   const inputEl = document.getElementById('esp32IpInput');
+  const devIdEl = document.getElementById('esp32DeviceId');
+  const wifiEl = document.getElementById('esp32WifiStatus');
+  const localIpEl = document.getElementById('esp32LocalIp');
+  const modeEl = document.getElementById('esp32CloudMode');
+  const phaseEl = document.getElementById('esp32CloudPhase');
+  const countEl = document.getElementById('esp32CloudCountdown');
+  const pendingEl = document.getElementById('esp32PendingCmds');
+  const lastCmdEl = document.getElementById('esp32LastCmd');
+
+  if (devIdEl) devIdEl.textContent = data.deviceId || 'traffic-esp32-001';
+  if (wifiEl) wifiEl.textContent = data.online ? (data.wifiConnected ? 'Connected' : 'Disconnected') : 'Unknown';
+  if (localIpEl) localIpEl.textContent = data.localIp || '–';
+  if (modeEl) modeEl.textContent = data.mode || '–';
+  if (phaseEl) phaseEl.textContent = data.phase ?? '–';
+  if (countEl) countEl.textContent = data.countdown ?? '–';
+  if (pendingEl) pendingEl.textContent = data.pendingCommands ?? 0;
+  if (lastCmdEl) {
+    lastCmdEl.textContent = data.lastCommand
+      ? `#${data.lastCommand.id} ${data.lastCommand.command_type} (${data.lastCommand.status}${data.lastCommand.error_message ? ': ' + data.lastCommand.error_message : ''})`
+      : 'None';
+  }
 
   if (urlEl) urlEl.textContent = data.configured && data.ipAddress ? data.ipAddress : 'Not configured';
   if (srcEl) srcEl.textContent = data.source ? `[${data.source}]` : '';
   if (inputEl && data.ipAddress && !inputEl.matches(':focus')) inputEl.value = data.ipAddress;
 
   if (lastEl) {
-    if (isTestResult && data.online === true) {
-      lastEl.textContent = `Connected at ${new Date(data.lastConnectedAt || data.lastCheckedAt).toLocaleString()}`;
-    } else if (data.lastCheckedAt && data.online === false) {
-      const lastError = data.lastError || data.error || 'Connection failed';
-      const errorCode = data.errorCode || lastError;
-      const result = /ECONNABORTED|ETIMEDOUT/.test(errorCode) ? 'Timeout' : 'Connection Failed';
-      lastEl.textContent = `${result}: ${lastError} at ${new Date(data.lastCheckedAt).toLocaleString()}`;
-    } else if (data.lastConnectedAt) {
-      lastEl.textContent = `Last connected at ${new Date(data.lastConnectedAt).toLocaleString()}`;
+    if (data.lastSeenAt) {
+      lastEl.textContent = new Date(data.lastSeenAt).toLocaleString();
+    } else if (isTestResult && data.lastCheckedAt) {
+      lastEl.textContent = `Checked ${new Date(data.lastCheckedAt).toLocaleString()} (No heartbeat)`;
     } else {
-      lastEl.textContent = 'Not Tested';
+      lastEl.textContent = 'Never';
     }
   }
 
-  if (isTestResult && data.online === true) {
-    setEsp32StatusPill('Connected', 'online');
-  } else if (isTestResult && data.online === false) {
-    const isTimeout = data.errorCode === 'ECONNABORTED' || data.errorCode === 'ETIMEDOUT';
-    setEsp32StatusPill(isTimeout ? 'Timeout' : 'Connection Failed', 'offline');
+  if (data.online === true) {
+    setEsp32StatusPill('Online', 'online');
+  } else if (!data.configured && !data.lastSeenAt) {
+    setEsp32StatusPill('Not configured', 'offline');
   } else {
-    setEsp32StatusPill('Not Tested', '');
+    setEsp32StatusPill('Offline', 'offline');
   }
-
 }
 
 async function loadEsp32Settings(silent = false) {
@@ -523,19 +544,66 @@ async function saveEsp32Settings() {
     });
     const confirmed = await loadEsp32Settings(true);
     if (confirmed && confirmed.ipAddress === ipAddress && saved.ipAddress === ipAddress) {
-      setEsp32StatusPill('Not Tested', '');
-      if (msgEl) msgEl.textContent = `✅ Saved ${confirmed.ipAddress}. Click "Test Connection" to verify reachability.`;
+      if (msgEl) msgEl.textContent = `✅ Saved ${confirmed.ipAddress}. Use "Test Local Wi-Fi IP" (on local HTTP) or "Test Cloud Heartbeat".`;
     } else {
-      setEsp32StatusPill('Backend Error', 'offline');
       if (msgEl) msgEl.textContent = '⚠️ The backend accepted the save, but the saved address could not be confirmed. Reload the settings to verify.';
     }
   } catch (e) {
-    const isValidation = /invalid/i.test(e.message);
-    setEsp32StatusPill(isValidation ? 'Invalid IP Address' : 'Backend Error', 'offline');
     if (msgEl) msgEl.textContent = '❌ ' + e.message;
   } finally {
     saveBtn.disabled = false;
     saveBtn.textContent = 'Save IP Address';
+  }
+}
+
+async function testLocalEsp32Connection() {
+  const inputEl = document.getElementById('esp32IpInput');
+  const savedText = (document.getElementById('esp32CurrentUrl')?.textContent || '').trim();
+  const candidateIp = (inputEl?.value || '').trim() || (savedText !== 'Not configured' ? savedText : '');
+  const localMsgEl = document.getElementById('esp32LocalMsg');
+  const btn = document.getElementById('esp32TestLocalBtn');
+
+  if (!isValidIpv4Client(candidateIp)) {
+    setEsp32LocalPill('Unreachable', 'offline');
+    if (localMsgEl) localMsgEl.textContent = '❌ Local Wi-Fi test skipped: enter a valid IPv4 address (e.g. 192.168.1.7).';
+    return;
+  }
+
+  if (window.location.protocol === 'https:') {
+    setEsp32LocalPill('Blocked by browser', '');
+    if (localMsgEl) {
+      localMsgEl.textContent = `⚠️ Blocked by browser: HTTPS pages cannot directly request http://${candidateIp}/status (mixed-content restriction). Open the dashboard over local HTTP (http://localhost:3000) on the same Wi-Fi to test the local IP directly.`;
+    }
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  if (localMsgEl) localMsgEl.textContent = `⏳ Testing local Wi-Fi http://${candidateIp}/status...`;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 2500);
+  try {
+    const res = await fetch(`http://${candidateIp}/status`, { method: 'GET', signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (!data || typeof data.mode !== 'string' || typeof data.phase !== 'number') {
+      throw new Error('Unexpected JSON format from ESP32 /status');
+    }
+    setEsp32LocalPill('Reachable', 'online');
+    if (localMsgEl) {
+      localMsgEl.textContent = `✅ Local Wi-Fi Reachable (${data.ip || candidateIp}) — Mode: ${data.mode}, Phase: ${data.phase}, Countdown: ${data.countdown}s, Wi-Fi: ${data.wifiConnected ? 'Connected' : 'Unknown'}`;
+    }
+  } catch (e) {
+    clearTimeout(timer);
+    setEsp32LocalPill('Unreachable', 'offline');
+    if (localMsgEl) {
+      localMsgEl.textContent = e.name === 'AbortError'
+        ? `❌ Local Wi-Fi Unreachable: http://${candidateIp}/status timed out after 2.5s.`
+        : `❌ Local Wi-Fi Unreachable (${e.message}). Ensure your computer and ESP32 share the same Wi-Fi and the ESP32 enables CORS.`;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -544,30 +612,23 @@ async function testEsp32Connection() {
   const msgEl = document.getElementById('esp32Msg');
   testBtn.disabled = true;
   testBtn.textContent = 'Testing...';
-  if (msgEl) msgEl.textContent = '⏳ Testing connection to ESP32 (/status)...';
+  if (msgEl) msgEl.textContent = '⏳ Checking Render cloud heartbeat status...';
   try {
     const data = await api('/api/settings/esp32/test', { method: 'POST' });
-    renderEsp32Status({
-      ...data,
-      lastError: data.errorCode || data.error || null
-    }, true);
+    renderEsp32Status(data, true);
     if (data.online === true) {
-      setEsp32StatusPill('Connected', 'online');
-      if (msgEl) msgEl.textContent = `✅ Connected to ${data.url}${data.testedEndpoint} (Mode: ${data.statusData?.mode || 'unknown'})`;
-    } else if (data.errorCode === 'ECONNABORTED' || data.errorCode === 'ETIMEDOUT') {
-      setEsp32StatusPill('Timeout', 'offline');
-      if (msgEl) msgEl.textContent = `⚠️ Timeout: ${data.error || 'ESP32 did not respond in time.'}`;
+      setEsp32StatusPill('Online', 'online');
+      if (msgEl) msgEl.textContent = `✅ Cloud Online — Heartbeat received (Mode: ${data.mode || '–'}, Phase: ${data.phase ?? '–'}, Countdown: ${data.countdown ?? '–'}s)`;
     } else {
-      setEsp32StatusPill('Connection Failed', 'offline');
-      if (msgEl) msgEl.textContent = `⚠️ Connection Failed: ${data.error || 'ESP32 unreachable.'}`;
+      setEsp32StatusPill(!data.configured && !data.lastSeenAt ? 'Not configured' : 'Offline', 'offline');
+      if (msgEl) msgEl.textContent = `⚠️ Cloud Offline: ${data.error || 'No recent authenticated ESP32 heartbeat.'}`;
     }
   } catch (e) {
-    const isInvalid = /not configured|invalid/i.test(e.message);
-    setEsp32StatusPill(isInvalid ? 'Invalid IP Address' : 'Backend Error', 'offline');
-    if (msgEl) msgEl.textContent = `❌ ${isInvalid ? 'Invalid IP Address' : 'Backend Error'}: ${e.message}`;
+    setEsp32StatusPill('Offline', 'offline');
+    if (msgEl) msgEl.textContent = `❌ Could not check cloud heartbeat status: ${e.message}`;
   } finally {
     testBtn.disabled = false;
-    testBtn.textContent = 'Test Connection';
+    testBtn.textContent = 'Test Cloud Heartbeat';
   }
 }
 async function loadCurrentConfig(id) {
@@ -575,13 +636,35 @@ async function loadCurrentConfig(id) {
   document.getElementById('cfgRed').value = c.red; document.getElementById('cfgYellow').value = c.yellow;
   document.getElementById('cfgGreen').value = c.green; document.getElementById('cfgMax').value = c.maxEmergency;
 }
+async function pollCommandAck(commandId, msgEl) {
+  for (let i = 0; i < 6; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    try {
+      const cmd = await api('/api/device/commands/' + commandId);
+      if (cmd.status === 'acked') {
+        msgEl.textContent = `✅ Saved & acknowledged by ESP32 (cmd #${commandId})`;
+        return;
+      }
+      if (cmd.status === 'failed') {
+        msgEl.textContent = `❌ Saved in DB, but ESP32 failed cmd #${commandId}: ${cmd.error_message || 'unknown error'}`;
+        return;
+      }
+    } catch { return; }
+  }
+}
 async function saveConfig() {
   const id = +document.getElementById('cfgInter').value; const red = +document.getElementById('cfgRed').value;
   const yellow = +document.getElementById('cfgYellow').value; const green = +document.getElementById('cfgGreen').value;
   const maxEmergency = +document.getElementById('cfgMax').value;
+  const msgEl = document.getElementById('cfgMsg');
   try {
     const r = await api('/api/config/' + id, { method:'POST', body: JSON.stringify({ red, yellow, green, maxEmergency }) });
-    document.getElementById('cfgMsg').textContent = r.applied ? '✅ Saved & applied' : '⚠️ Saved, ESP32 unreachable';
+    if (r.queued && r.commandId) {
+      msgEl.textContent = `⏳ Saved in DB & queued for ESP32 (cmd #${r.commandId}) — awaiting heartbeat ack...`;
+      pollCommandAck(r.commandId, msgEl);
+    } else {
+      msgEl.textContent = r.applied ? '✅ Saved & applied' : '⚠️ Saved, ESP32 offline';
+    }
   } catch (e) { alert('Unsafe config: ' + e.message); }
 }
 async function loadEmergencyLogs() {
