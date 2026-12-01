@@ -14,7 +14,7 @@ const PORT   = 3000;
 const SECRET = 'traffic-light-secret-key-2025';
 
 // >>> REPLACE WITH YOUR ESP32 IP <<<
-const ESP32 = 'http://192.168.137.128'; 
+const ESP32 = 'http://192.168.137.193'; 
 
 // ---------- SUPABASE CONNECTION (Session Pooler) ----------
 const db = new Pool({
