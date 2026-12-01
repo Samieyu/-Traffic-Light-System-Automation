@@ -320,21 +320,26 @@
     </section>
 
     <!-- VIEW: EMERGENCY -->
-    <section id="view-emergency" class="view hidden">
-      <div class="card">
-        <h3>Manage Emergency Priority</h3>
-        <div class="form-grid">
-          <select id="emIntersection"></select>
-          <select id="emDirection"><option>North</option><option>South</option><option>East</option><option>West</option></select>
-          <select id="emMovement"><option>Straight</option><option>Left</option><option>Right</option></select>
-        </div>
-        <div class="btn-row">
-          <button class="btn-red"  onclick="startEmergency()">🚨 Activate Emergency</button>
-          <button class="btn-gray" onclick="endEmergency()">End Emergency</button>
-        </div>
-        <p id="emMsg" class="hint"></p>
-      </div>
-    </section>
+    <!-- VIEW: EMERGENCY -->
+<section id="view-emergency" class="view hidden">
+  <div class="card">
+    <h3>Manage Emergency Priority</h3>
+    <div class="form-grid">
+      <select id="emIntersection"></select>
+      <!-- CHANGED OPTIONS HERE -->
+      <select id="emDirection">
+        <option value="NS">North & South</option>
+        <option value="EW">East & West</option>
+      </select>
+      <select id="emMovement"><option>Straight</option><option>Left</option><option>Right</option></select>
+    </div>
+    <div class="btn-row">
+      <button class="btn-red"  onclick="startEmergency()">🚨 Activate Emergency</button>
+      <button class="btn-gray" onclick="endEmergency()">End Emergency</button>
+    </div>
+    <p id="emMsg" class="hint"></p>
+  </div>
+</section>
 
     <!-- VIEW: REPORTS -->
     <section id="view-reports" class="view hidden">
